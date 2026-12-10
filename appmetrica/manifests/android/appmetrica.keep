@@ -1,0 +1,7 @@
+# R8 rules of the extension. The Defold build server picks up only *.keep files.
+# Defold AppMetrica JNI bridge (called from native code by name)
+-keep class com.defold.appmetrica.** { *; }
+
+# AppMetrica references compile-only androidx.annotation classes
+# (e.g. ChecksSdkIntAtLeast) that are not on the R8 classpath.
+-dontwarn androidx.annotation.**
