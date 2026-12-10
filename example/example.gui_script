@@ -5,8 +5,8 @@
 local APPMETRICA_API_KEY = "00000000-0000-0000-0000-000000000000"
 
 local BUTTON_WIDTH = 560
-local BUTTON_HEIGHT = 80
-local BUTTON_GAP = 16
+local BUTTON_HEIGHT = 72
+local BUTTON_GAP = 12
 
 local function log(self, text)
 	print("appmetrica example: " .. text)
@@ -15,17 +15,25 @@ end
 
 local ACTIONS = {
 	{
+		label = "activate: invalid key",
+		run = function(self)
+			local ok = appmetrica.activate("not-a-key")
+			print("appmetrica.activate(invalid key) ->", ok)
+			return "invalid key -> " .. tostring(ok)
+		end,
+	},
+	{
 		label = "activate",
 		run = function(self)
-			appmetrica.activate(APPMETRICA_API_KEY, {
+			local ok = appmetrica.activate(APPMETRICA_API_KEY, {
 				logs = true,
 				session_timeout = 10,
 				crash_reporting = true,
-				location_tracking = false,
 				data_sending_enabled = true,
 				user_profile_id = "example_user",
 			})
-			return "activated"
+			print("appmetrica.activate ->", ok)
+			return ok and "activated" or "activation failed (see logcat, tag AppMetricaJNI)"
 		end,
 	},
 	{
@@ -71,6 +79,26 @@ local ACTIONS = {
 				payload = { response_id = "example", adapter = "example_adapter" },
 			})
 			return "ad revenue reported"
+		end,
+	},
+	{
+		label = "invalid payload / args",
+		run = function(self)
+			-- An array payload is not a JSON object: sent without payload + warning in logcat.
+			appmetrica.report_ad_revenue({ amount = "0.5", currency = "usd", payload = { 1, 2, 3 } })
+			local cases = {
+				{ "currency", function() appmetrica.report_revenue({ price_micros = 1, currency = "RUBL" }) end },
+				{ "amount", function() appmetrica.report_ad_revenue({ amount = "1,5", currency = "USD" }) end },
+				{ "price_micros", function() appmetrica.report_revenue({ price_micros = 1e30, currency = "RUB" }) end },
+				{ "utf8", function() appmetrica.report_event("bad\255name") end },
+			}
+			local errors = 0
+			for _, case in ipairs(cases) do
+				local ok, err = pcall(case[2])
+				print("appmetrica example: " .. case[1] .. " -> " .. tostring(ok) .. " " .. tostring(err))
+				if not ok then errors = errors + 1 end
+			end
+			return errors .. "/" .. #cases .. " invalid calls rejected"
 		end,
 	},
 	{

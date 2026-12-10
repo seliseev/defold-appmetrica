@@ -10,6 +10,7 @@ import io.appmetrica.analytics.AppMetricaConfig;
 import io.appmetrica.analytics.Revenue;
 
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.math.BigDecimal;
 import java.util.Currency;
@@ -17,6 +18,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Thin static bridge between the Defold native-extension JNI layer and the
@@ -37,26 +39,35 @@ public class AppMetricaJNI {
 
     /**
      * Activates AppMetrica from the Defold activity (the Application class is
-     * not ours). Session auto tracking is registered by activate(), but the
+     * not ours). AppMetrica.activate() registers session auto tracking, but the
      * activity is already resumed at this point, so the first session is
-     * started manually with resumeSession(). Later onPause/onResume are
-     * tracked automatically; repeated resumes of the same activity are
-     * de-duplicated by the SDK.
+     * started manually with resumeSession(); later onPause/onResume are
+     * tracked automatically and a repeated resume of the same activity is
+     * de-duplicated by the SDK. The SDK watches deeplink opens only on the
+     * activity CREATED event, which has already passed, so the launch intent
+     * is reported with reportAppOpen(activity) (an intent without data is
+     * ignored by the SDK). onNewIntent is not handled.
+     *
+     * AppMetrica.activate() validates the config synchronously on the calling
+     * thread (empty or non-UUID key throws), so the result is known here.
      *
      * @param sessionTimeout seconds, values <= 0 keep the SDK default (10).
      * @param userProfileId  may be null.
+     * @return true if AppMetrica is activated.
      */
-    public static void activate(Activity activity, String apiKey, boolean logs, int sessionTimeout,
-                                boolean crashReporting, boolean locationTracking,
-                                boolean dataSendingEnabled, String userProfileId) {
+    public static boolean activate(Activity activity, String apiKey, boolean logs, int sessionTimeout,
+                                   boolean crashReporting, boolean dataSendingEnabled, String userProfileId) {
         if (sActivated) {
             Log.w(TAG, "activate: already activated, ignored");
-            return;
+            return true;
+        }
+        if (!isValidApiKey(apiKey)) {
+            Log.e(TAG, "activate: invalid API key '" + apiKey + "', expected a UUID from the AppMetrica app settings");
+            return false;
         }
         try {
             AppMetricaConfig.Builder builder = AppMetricaConfig.newConfigBuilder(apiKey)
                 .withCrashReporting(crashReporting)
-                .withLocationTracking(locationTracking)
                 .withDataSendingEnabled(dataSendingEnabled)
                 // Purchases are reported manually via reportRevenue().
                 .withRevenueAutoTrackingEnabled(false)
@@ -70,14 +81,25 @@ public class AppMetricaJNI {
             if (userProfileId != null) {
                 builder.withUserProfileID(userProfileId);
             }
-
             AppMetrica.activate(activity.getApplicationContext(), builder.build());
-            AppMetrica.resumeSession(activity);
             sActivated = true;
-            Log.d(TAG, "activate ok");
         } catch (Throwable t) {
             Log.e(TAG, "activate failed", t);
+            return false;
         }
+
+        try {
+            AppMetrica.resumeSession(activity);
+        } catch (Throwable t) {
+            Log.e(TAG, "resumeSession failed", t);
+        }
+        try {
+            AppMetrica.reportAppOpen(activity);
+        } catch (Throwable t) {
+            Log.e(TAG, "reportAppOpen failed", t);
+        }
+        Log.i(TAG, "activate ok");
+        return true;
     }
 
     // ---------------------------------------------------------------------
@@ -88,10 +110,11 @@ public class AppMetricaJNI {
     public static void reportEvent(String name, String json) {
         if (!checkActivated("reportEvent")) return;
         try {
-            if (isEmptyJson(json)) {
+            JSONObject params = parsePayload("reportEvent", json);
+            if (params == null) {
                 AppMetrica.reportEvent(name);
             } else {
-                AppMetrica.reportEvent(name, json);
+                AppMetrica.reportEvent(name, params.toString());
             }
         } catch (Throwable t) {
             Log.e(TAG, "reportEvent failed", t);
@@ -108,9 +131,9 @@ public class AppMetricaJNI {
      * @param receiptSignature Google Play purchase signature or null.
      * @param payload          JSON string or null.
      */
-    public static void reportRevenue(String productId, String currency, long priceMicros, int quantity,
-                                     String receiptData, String receiptSignature, String payload) {
-        if (!checkActivated("reportRevenue")) return;
+    public static boolean reportRevenue(String productId, String currency, long priceMicros, int quantity,
+                                        String receiptData, String receiptSignature, String payload) {
+        if (!checkActivated("reportRevenue")) return false;
         try {
             Revenue.Builder builder = Revenue.newBuilder(priceMicros, Currency.getInstance(currency));
             if (productId != null) {
@@ -125,12 +148,15 @@ public class AppMetricaJNI {
                     .withSignature(receiptSignature)
                     .build());
             }
-            if (!isEmptyJson(payload)) {
-                builder.withPayload(payload);
+            JSONObject payloadObject = parsePayload("reportRevenue", payload);
+            if (payloadObject != null) {
+                builder.withPayload(payloadObject.toString());
             }
             AppMetrica.reportRevenue(builder.build());
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "reportRevenue failed", t);
+            return false;
         }
     }
 
@@ -139,10 +165,10 @@ public class AppMetricaJNI {
      * @param adType  "interstitial"|"rewarded"|"banner"|"native"|"app_open"|"mrec"|"other" or null.
      * @param payload JSON object string (values become strings) or null.
      */
-    public static void reportAdRevenue(String amount, String currency, String adType, String adNetwork,
-                                       String adUnitId, String adUnitName, String adPlacementId,
-                                       String adPlacementName, String precision, String payload) {
-        if (!checkActivated("reportAdRevenue")) return;
+    public static boolean reportAdRevenue(String amount, String currency, String adType, String adNetwork,
+                                          String adUnitId, String adUnitName, String adPlacementId,
+                                          String adPlacementName, String precision, String payload) {
+        if (!checkActivated("reportAdRevenue")) return false;
         try {
             AdRevenue.Builder builder = AdRevenue.newBuilder(new BigDecimal(amount), Currency.getInstance(currency))
                 .withAdNetwork(adNetwork)
@@ -155,13 +181,15 @@ public class AppMetricaJNI {
             if (type != null) {
                 builder.withAdType(type);
             }
-            Map<String, String> map = jsonToStringMap(payload);
+            Map<String, String> map = toStringMap(parsePayload("reportAdRevenue", payload));
             if (map != null) {
                 builder.withPayload(map);
             }
             AppMetrica.reportAdRevenue(builder.build());
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "reportAdRevenue failed", t);
+            return false;
         }
     }
 
@@ -232,9 +260,35 @@ public class AppMetricaJNI {
         }
     }
 
-    private static Map<String, String> jsonToStringMap(String json) throws Exception {
+    private static boolean isValidApiKey(String apiKey) {
+        // Same check as the SDK's ApiKeyValidator: non-empty and a UUID.
+        if (apiKey == null || apiKey.isEmpty()) return false;
+        try {
+            UUID.fromString(apiKey);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // Returns the JSON object, or null if the payload is empty or not a JSON
+    // object; in the latter case the report is sent without it.
+    private static JSONObject parsePayload(String method, String json) {
         if (isEmptyJson(json)) return null;
-        JSONObject obj = new JSONObject(json);
+        try {
+            Object value = new JSONTokener(json).nextValue();
+            if (value instanceof JSONObject) {
+                return (JSONObject) value;
+            }
+        } catch (Throwable t) {
+            // fall through
+        }
+        Log.w(TAG, method + ": params/payload is not a JSON object, sending without it: " + json);
+        return null;
+    }
+
+    private static Map<String, String> toStringMap(JSONObject obj) {
+        if (obj == null) return null;
         Map<String, String> map = new HashMap<String, String>();
         Iterator<String> keys = obj.keys();
         while (keys.hasNext()) {
