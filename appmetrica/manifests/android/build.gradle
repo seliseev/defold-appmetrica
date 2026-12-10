@@ -1,0 +1,40 @@
+repositories {
+    mavenCentral()
+}
+
+// The Defold build server (extender) copies only the contents of the
+// `repositories` and `dependencies` blocks from extension build.gradle files,
+// so global exclusions must live inside `dependencies` to take effect.
+//
+// AppMetrica core pulls a set of optional modules as runtime dependencies.
+// We exclude the ones that collect data automatically, because the game
+// reports it manually through this extension:
+//   * billing*    - automatic in-app purchase tracking (Google Play Billing);
+//                   purchases are sent via appmetrica.report_revenue().
+//   * ad-revenue* - automatic ad revenue collection (AppLovin, ironSource,
+//                   Fyber, AdMob adapters); ad revenue is sent via
+//                   appmetrica.report_ad_revenue() or by Yandex Mobile Ads.
+//   * location, gpllibrary - location tracking is not used.
+// The exclusions apply to the whole app, so they also cover the AppMetrica
+// requested by Yandex Mobile Ads (com.yandex.android:mobileads).
+dependencies {
+    // Yandex Mobile Ads 8.3.0 requires io.appmetrica.analytics:analytics:[8.3.0,9.0.0).
+    implementation 'io.appmetrica.analytics:analytics:8.6.0'
+
+    configurations.configureEach {
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-billing'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-billing-interface'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-billing-v6'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-billing-v8'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-admob-v23'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-applovin-v12'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-applovin-v12-auto'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-fyber-v3'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-ironsource-v7'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-ironsource-v9'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-ad-revenue-other'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-location'
+        exclude group: 'io.appmetrica.analytics', module: 'analytics-gpllibrary'
+    }
+}
